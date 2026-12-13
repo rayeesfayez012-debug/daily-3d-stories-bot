@@ -1,0 +1,4 @@
+.env
+*.mp4
+*.log
+__pycache__/
