@@ -10,11 +10,16 @@ permissions:
 jobs:
   test-story:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -28,3 +33,9 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python app/story_generator.py
+
+      - name: Verify FFmpeg
+        run: ffmpeg -version
+
+      - name: Verify media module
+        run: python -c "from app.media import generate_media; print('Media module loaded successfully')"
