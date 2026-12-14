@@ -1,52 +1,50 @@
 
 import os
-import random
 import time
 import requests
 
-# ==============================
+# =====================================
 # Configuration
-# ==============================
+# =====================================
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
-AGNES_API_KEY = os.environ["AGNES_API_KEY"]
+REPLICATE_API_TOKEN = os.environ["REPLICATE_API_TOKEN"]
 
-AGNES_MODEL = "agnes-video-2.5-flash"
-AGNES_URL = "https://apihub.agnes-ai.com"
+MODEL_URL = (
+    "https://api.replicate.com/v1/models/"
+    "minimax/video-01/predictions"
+)
+
+API_BASE = "https://api.replicate.com/v1"
 
 
-# ==============================
-# Persian Story Generator
-# ==============================
+# =====================================
+# Persian Story
+# =====================================
 
 def make_persian_story():
-    openings = [
-        "در دهکده‌ای آرام، کبوتر سفیدی به نام برفی زندگی می‌کرد.",
-        "روزی در جنگلی رنگارنگ، روباه کوچکی راز عجیبی پیدا کرد.",
-        "در شهری از ابرها، پسربچه‌ای با یک ستاره کوچک دوست شد.",
-    ]
-
-    endings = [
-        "او فهمید که مهربانی، بزرگ‌ترین جادوی دنیاست.",
-        "از آن روز همه آموختند که همکاری، سخت‌ترین مشکل‌ها را حل می‌کند.",
-        "و با امید تازه، ماجراجویی دیگری را آغاز کردند.",
-    ]
 
     return (
-        random.choice(openings)
-        + "\n\n"
-        + "قهرمان داستان با شجاعت به دوستانش کمک کرد و در مسیر، "
-        + "یاد گرفت که نباید از پرسیدن و یادگرفتن بترسد. "
-        + random.choice(endings)
+        "🕊️ راز کبوتر سفید\n\n"
+        "در دهکده‌ای زیبا، کبوتر سفیدی به نام برفی زندگی می‌کرد. "
+        "روزی پسربچه‌ای به نام احمد، کبوتر را در باغی پیدا کرد. "
+        "بال کبوتر زخمی شده بود و نمی‌توانست پرواز کند.\n\n"
+        "احمد با مهربانی از او مراقبت کرد و هر روز برایش آب و غذا آورد. "
+        "چند روز بعد، کبوتر دوباره توانست پرواز کند.\n\n"
+        "برفی پیش از رفتن، چند بار دور احمد چرخید و سپس به آسمان رفت.\n\n"
+        "احمد فهمید که مهربانی، حتی اگر کوچک باشد، "
+        "می‌تواند زندگی موجودی را تغییر دهد.\n\n"
+        "❤️ پیام داستان: با مهربانی دنیا را زیباتر کنیم."
     )
 
 
-# ==============================
+# =====================================
 # Telegram Message
-# ==============================
+# =====================================
 
 def send_message(text):
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
     response = requests.post(
@@ -55,7 +53,7 @@ def send_message(text):
             "chat_id": CHAT_ID,
             "text": text
         },
-        timeout=30,
+        timeout=30
     )
 
     response.raise_for_status()
@@ -63,164 +61,146 @@ def send_message(text):
     data = response.json()
 
     if not data.get("ok"):
-        raise RuntimeError(f"Telegram API error: {data}")
+        raise RuntimeError(f"Telegram error: {data}")
 
     return data
 
 
-# ==============================
-# Create Video with Retry
-# ==============================
+# =====================================
+# Replicate API Headers
+# =====================================
+
+def replicate_headers():
+
+    return {
+        "Authorization": f"Bearer {REPLICATE_API_TOKEN}",
+        "Content-Type": "application/json"
+    }
+
+
+# =====================================
+# Create Video
+# =====================================
 
 def create_video(prompt):
-    url = f"{AGNES_URL}/v1/videos"
 
-    headers = {
-        "Authorization": f"Bearer {AGNES_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    print("Connecting to Replicate...")
 
     payload = {
-        "model": AGNES_MODEL,
-        "prompt": prompt,
-        "mode": "text",
-        "seconds": "8",
-        "size": "720P",
-        "aspect_ratio": "16:9",
-        "n": 1,
+        "input": {
+            "prompt": prompt,
+            "prompt_optimizer": True
+        }
     }
 
-    delays = [20, 40, 80, 120, 120]
-
-    for attempt in range(len(delays) + 1):
-
-        print(f"Agnes request attempt {attempt + 1}")
-
-        try:
-            response = requests.post(
-                url,
-                headers=headers,
-                json=payload,
-                timeout=90,
-            )
-
-            if response.status_code == 503:
-
-                print(
-                    "Agnes server unavailable:",
-                    response.text[:1000]
-                )
-
-                if attempt < len(delays):
-                    wait = delays[attempt]
-
-                    print(
-                        f"Retrying after {wait} seconds..."
-                    )
-
-                    time.sleep(wait)
-                    continue
-
-            response.raise_for_status()
-
-            data = response.json()
-
-            video_id = data.get("video_id")
-
-            if not video_id:
-                raise RuntimeError(
-                    f"Agnes video_id missing: {data}"
-                )
-
-            print("Video ID received:", video_id)
-
-            return video_id
-
-        except requests.RequestException as error:
-
-            if attempt >= len(delays):
-                raise RuntimeError(
-                    f"Agnes API failed after retries: {error}"
-                ) from error
-
-            print("Request error:", error)
-
-            wait = delays[attempt]
-
-            print(f"Retrying after {wait} seconds...")
-
-            time.sleep(wait)
-
-    raise RuntimeError(
-        "Video generation failed after all retries."
+    response = requests.post(
+        MODEL_URL,
+        headers={
+            **replicate_headers(),
+            "Prefer": "wait=60"
+        },
+        json=payload,
+        timeout=90
     )
 
-
-# ==============================
-# Wait for Video Completion
-# ==============================
-
-def wait_for_video(video_id):
-
-    url = f"{AGNES_URL}/agnesapi"
-
-    headers = {
-        "Authorization": f"Bearer {AGNES_API_KEY}",
-    }
-
-    for attempt in range(48):
-
-        response = requests.get(
-            url,
-            headers=headers,
-            params={
-                "video_id": video_id,
-                "model_name": AGNES_MODEL,
-            },
-            timeout=60,
+    if not response.ok:
+        raise RuntimeError(
+            f"Replicate error {response.status_code}: "
+            f"{response.text[:2000]}"
         )
 
-        response.raise_for_status()
+    data = response.json()
 
-        data = response.json()
+    prediction_id = data.get("id")
 
-        status = data.get("status")
+    if not prediction_id:
+        raise RuntimeError(
+            f"Prediction ID missing: {data}"
+        )
 
-        print("Video status:", status)
+    print("Prediction created:", prediction_id)
 
-        if status == "completed":
+    return data
 
-            video_url = data.get("url")
 
-            if not video_url:
-                raise RuntimeError(
-                    f"Video URL missing: {data}"
-                )
+# =====================================
+# Wait for Video
+# =====================================
 
-            return video_url
+def wait_for_video(prediction):
 
-        if status == "failed":
+    prediction_id = prediction["id"]
+
+    get_url = (
+        prediction.get("urls", {}).get("get")
+        or f"{API_BASE}/predictions/{prediction_id}"
+    )
+
+    for attempt in range(90):
+
+        status = prediction.get("status")
+
+        print(
+            f"Video status: {status} "
+            f"({attempt + 1}/90)"
+        )
+
+        if status == "succeeded":
+
+            output = prediction.get("output")
+
+            if isinstance(output, str):
+                return output
+
+            if isinstance(output, list) and output:
+                return output[0]
+
             raise RuntimeError(
-                f"Video generation failed: {data}"
+                f"Video output missing: {output}"
+            )
+
+        if status in ("failed", "canceled"):
+
+            raise RuntimeError(
+                "Video generation failed: "
+                + str(prediction.get("error"))
+                + "\n"
+                + str(prediction.get("logs", ""))[-2000:]
             )
 
         time.sleep(10)
 
+        response = requests.get(
+            get_url,
+            headers=replicate_headers(),
+            timeout=60
+        )
+
+        if not response.ok:
+            raise RuntimeError(
+                f"Replicate status error "
+                f"{response.status_code}: {response.text[:1500]}"
+            )
+
+        prediction = response.json()
+
     raise TimeoutError(
-        "Video generation took too long."
+        "Video generation timed out."
     )
 
 
-# ==============================
+# =====================================
 # Download Video
-# ==============================
+# =====================================
 
 def download_video(video_url):
+
+    print("Downloading video...")
 
     response = requests.get(
         video_url,
         stream=True,
-        timeout=120,
+        timeout=180
     )
 
     response.raise_for_status()
@@ -236,16 +216,21 @@ def download_video(video_url):
             if chunk:
                 file.write(chunk)
 
+    if os.path.getsize(path) == 0:
+        raise RuntimeError("Downloaded video is empty.")
+
     print("Video downloaded successfully.")
 
     return path
 
 
-# ==============================
+# =====================================
 # Send Video to Telegram
-# ==============================
+# =====================================
 
 def send_video(path, caption):
+
+    print("Sending video to Telegram...")
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
 
@@ -255,16 +240,16 @@ def send_video(path, caption):
             url,
             data={
                 "chat_id": CHAT_ID,
-                "caption": caption,
+                "caption": caption
             },
             files={
                 "video": (
                     "daily_story.mp4",
                     video_file,
-                    "video/mp4",
-                ),
+                    "video/mp4"
+                )
             },
-            timeout=180,
+            timeout=300
         )
 
     response.raise_for_status()
@@ -276,12 +261,12 @@ def send_video(path, caption):
             f"Telegram video error: {data}"
         )
 
-    print("Video sent to Telegram successfully.")
+    print("Video sent successfully.")
 
 
-# ==============================
-# Main Function
-# ==============================
+# =====================================
+# Main
+# =====================================
 
 def main():
 
@@ -290,52 +275,50 @@ def main():
     story = make_persian_story()
 
     send_message(
-        "🎬 داستان امروز شما در حال آماده‌سازی است..."
+        "🎬 داستان امروز شما در حال تولید ویدیو است..."
     )
 
     prompt = (
-        "Create an 8-second cinematic high-quality "
-        "3D animated cartoon scene. "
-        "A beautiful white pigeon named Barfi "
-        "in a peaceful traditional village. "
-        "Warm sunlight, colorful houses, expressive "
-        "character animation, gentle camera movement, "
-        "family-friendly atmosphere, detailed 3D cartoon "
-        "style, 16:9 widescreen. "
+        "Create a beautiful cinematic 3D animated cartoon "
+        "scene for a family-friendly animated movie. "
+        "A cute white pigeon named Barfi is flying over "
+        "a peaceful traditional Afghan village. "
+        "Colorful village houses, beautiful gardens, "
+        "warm golden sunlight, detailed feathers, "
+        "high quality 3D character animation, "
+        "smooth cinematic camera movement, "
+        "emotional and magical atmosphere. "
+        "Wide cinematic composition. "
         "No text, no subtitles, no watermark."
     )
 
-    print("Creating 3D video with Agnes...")
+    print("Creating video with MiniMax...")
 
-    video_id = create_video(prompt)
+    prediction = create_video(prompt)
 
     print("Waiting for video generation...")
 
-    video_url = wait_for_video(video_id)
+    video_url = wait_for_video(prediction)
 
-    print("Downloading generated video...")
+    print("Video generated successfully.")
 
     video_path = download_video(video_url)
 
     print("Sending Persian story...")
 
-    send_message(
-        "📖 داستان روزانه شما\n\n" + story
-    )
-
-    print("Sending generated video...")
+    send_message(story)
 
     send_video(
         video_path,
-        "🎥 کلیپ سه‌بعدی داستان امروز"
+        "🕊️ راز کبوتر سفید | انیمیشن سه‌بعدی"
     )
 
     print("All tasks completed successfully.")
 
 
-# ==============================
-# Run Application
-# ==============================
+# =====================================
+# Start
+# =====================================
 
 if __name__ == "__main__":
     main()
