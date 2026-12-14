@@ -3,6 +3,7 @@ name: Daily story bot
 
 on:
   workflow_dispatch:
+
   schedule:
     # 13:00 UTC = 17:30 in Kabul
     - cron: "0 13 * * *"
@@ -13,7 +14,7 @@ permissions:
 jobs:
   send-daily-story:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -28,9 +29,10 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Send daily story to Telegram
+      - name: Send daily story and video to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+          REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
+
         run: python app/main.py
