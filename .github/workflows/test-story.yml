@@ -1,5 +1,5 @@
 
-name: Test Duha Story Generator
+name: Test Duha Voice and Subtitles
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  test-story:
+  test-media:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -16,26 +16,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Generate a test story
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: python app/story_generator.py
+      - name: Generate Persian voice and subtitles
+        run: python app/test_media.py
 
-      - name: Verify FFmpeg
-        run: ffmpeg -version
-
-      - name: Verify media module
-        run: python -c "from app.media import generate_media; print('Media module loaded successfully')"
+      - name: Save generated files
+        uses: actions/upload-artifact@v4
+        with:
+          name: duha-voice-and-subtitles
+          path: |
+            output/story_audio.mp3
+            output/story_subtitles.srt
+          if-no-files-found: error
