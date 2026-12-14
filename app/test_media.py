@@ -1,6 +1,11 @@
 
 import asyncio
+import sys
 from pathlib import Path
+
+# اضافه کردن مسیر اصلی پروژه به Python
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
 
 from app.media import generate_media
 
