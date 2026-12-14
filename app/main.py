@@ -1,59 +1,152 @@
 
 import os
 import time
+import uuid
 import requests
 
-# =====================================
-# Configuration
-# =====================================
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
-REPLICATE_API_TOKEN = os.environ["REPLICATE_API_TOKEN"]
+# =========================================
+# CONFIGURATION
+# =========================================
 
-MODEL_URL = (
-    "https://api.replicate.com/v1/models/"
-    "minimax/video-01/predictions"
-)
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-API_BASE = "https://api.replicate.com/v1"
+REPLICATE_TOKEN = os.getenv("REPLICATE_API_TOKEN")
+KLING_KEY = os.getenv("KLING_API_KEY")
+RUNWARE_KEY = os.getenv("RUNWARE_API_KEY")
+
+VIDEO_FILE = "daily_story.mp4"
+
+REQUEST_TIMEOUT = 90
+POLL_INTERVAL = 5
+MAX_POLLS = 36
 
 
-# =====================================
-# Persian Story
-# =====================================
+# =========================================
+# ERRORS
+# =========================================
+
+class ProviderError(Exception):
+    def __init__(self, provider, message, retryable=True):
+        super().__init__(message)
+        self.provider = provider
+        self.retryable = retryable
+
+
+def check_configuration():
+
+    missing = []
+
+    if not BOT_TOKEN:
+        missing.append("TELEGRAM_BOT_TOKEN")
+
+    if not CHAT_ID:
+        missing.append("TELEGRAM_CHAT_ID")
+
+    if not any([REPLICATE_TOKEN, KLING_KEY, RUNWARE_KEY]):
+        missing.append(
+            "At least one video API key"
+        )
+
+    if missing:
+        raise RuntimeError(
+            "Missing GitHub Secrets: "
+            + ", ".join(missing)
+        )
+
+
+def classify_http_error(provider, response):
+
+    status = response.status_code
+    message = response.text[:1500]
+
+    if status in (400, 401, 403, 404):
+        retryable = False
+
+    elif status in (402, 408, 409, 425, 429):
+        retryable = True
+
+    elif status >= 500:
+        retryable = True
+
+    else:
+        retryable = False
+
+    raise ProviderError(
+        provider,
+        f"HTTP {status}: {message}",
+        retryable
+    )
+
+
+# =========================================
+# PERSIAN STORY
+# =========================================
 
 def make_persian_story():
 
     return (
         "🕊️ راز کبوتر سفید\n\n"
-        "در دهکده‌ای زیبا، کبوتر سفیدی به نام برفی زندگی می‌کرد. "
-        "روزی پسربچه‌ای به نام احمد، کبوتر را در باغی پیدا کرد. "
+        "در دهکده‌ای زیبا، کبوتر سفیدی به نام برفی "
+        "زندگی می‌کرد.\n\n"
+        "روزی پسربچه‌ای به نام احمد، او را در باغی پیدا کرد. "
         "بال کبوتر زخمی شده بود و نمی‌توانست پرواز کند.\n\n"
-        "احمد با مهربانی از او مراقبت کرد و هر روز برایش آب و غذا آورد. "
-        "چند روز بعد، کبوتر دوباره توانست پرواز کند.\n\n"
-        "برفی پیش از رفتن، چند بار دور احمد چرخید و سپس به آسمان رفت.\n\n"
+        "احمد با مهربانی از او مراقبت کرد و هر روز "
+        "برای او آب و غذا آورد.\n\n"
+        "چند روز بعد، برفی دوباره توانست پرواز کند. "
+        "او چند بار دور احمد چرخید و سپس به آسمان رفت.\n\n"
         "احمد فهمید که مهربانی، حتی اگر کوچک باشد، "
         "می‌تواند زندگی موجودی را تغییر دهد.\n\n"
         "❤️ پیام داستان: با مهربانی دنیا را زیباتر کنیم."
     )
 
 
-# =====================================
-# Telegram Message
-# =====================================
+# =========================================
+# VIDEO PROMPT
+# =========================================
 
-def send_message(text):
+def make_video_prompt():
 
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    return (
+        "A beautiful cinematic 3D animated cartoon "
+        "for a family friendly animated movie. "
+
+        "A cute white pigeon named Barfi is flying "
+        "over a peaceful traditional Afghan village. "
+
+        "A 12 year old Afghan boy named Ahmad, "
+        "with black hair and blue clothes, watches "
+        "the pigeon with a happy expression. "
+
+        "Beautiful gardens, traditional village houses, "
+        "warm golden sunlight, detailed feathers, "
+        "high quality 3D animation, expressive characters, "
+        "smooth cinematic camera movement, "
+        "emotional magical atmosphere. "
+
+        "Keep the same character appearance throughout "
+        "the scene. Wide 16:9 composition. "
+
+        "No text, no subtitles, no watermark."
+    )
+
+
+# =========================================
+# TELEGRAM
+# =========================================
+
+def telegram_request(method, **kwargs):
+
+    url = (
+        f"https://api.telegram.org/"
+        f"bot{BOT_TOKEN}/{method}"
+    )
 
     response = requests.post(
         url,
-        json={
-            "chat_id": CHAT_ID,
-            "text": text
-        },
-        timeout=30
+        timeout=300,
+        **kwargs
     )
 
     response.raise_for_status()
@@ -61,88 +154,154 @@ def send_message(text):
     data = response.json()
 
     if not data.get("ok"):
-        raise RuntimeError(f"Telegram error: {data}")
+        raise RuntimeError(
+            f"Telegram error: {data}"
+        )
 
     return data
 
 
-# =====================================
-# Replicate API Headers
-# =====================================
+def send_message(message):
 
-def replicate_headers():
+    telegram_request(
+        "sendMessage",
+        json={
+            "chat_id": CHAT_ID,
+            "text": message
+        }
+    )
 
-    return {
-        "Authorization": f"Bearer {REPLICATE_API_TOKEN}",
+
+def send_video(path, caption):
+
+    print("Sending video to Telegram...")
+
+    with open(path, "rb") as video_file:
+
+        telegram_request(
+            "sendVideo",
+            data={
+                "chat_id": CHAT_ID,
+                "caption": caption
+            },
+            files={
+                "video": (
+                    "daily_story.mp4",
+                    video_file,
+                    "video/mp4"
+                )
+            }
+        )
+
+    print("Telegram video sent.")
+
+
+# =========================================
+# DOWNLOAD VIDEO
+# =========================================
+
+def download_video(video_url):
+
+    print("Downloading generated video...")
+
+    response = requests.get(
+        video_url,
+        stream=True,
+        timeout=180
+    )
+
+    response.raise_for_status()
+
+    with open(VIDEO_FILE, "wb") as file:
+
+        for chunk in response.iter_content(
+            chunk_size=1024 * 1024
+        ):
+
+            if chunk:
+                file.write(chunk)
+
+    if not os.path.exists(VIDEO_FILE):
+        raise RuntimeError("Video file not found.")
+
+    if os.path.getsize(VIDEO_FILE) == 0:
+        raise RuntimeError("Video file is empty.")
+
+    return VIDEO_FILE
+
+
+# =========================================
+# PROVIDER 1: MINIMAX / REPLICATE
+# =========================================
+
+def generate_with_replicate(prompt):
+
+    provider = "MiniMax / Replicate"
+
+    if not REPLICATE_TOKEN:
+        raise ProviderError(
+            provider,
+            "API key not configured.",
+            True
+        )
+
+    print("Trying MiniMax through Replicate...")
+
+    base_url = (
+        "https://api.replicate.com/v1"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {REPLICATE_TOKEN}",
         "Content-Type": "application/json"
     }
 
-
-# =====================================
-# Create Video
-# =====================================
-
-def create_video(prompt):
-
-    print("Connecting to Replicate...")
-
-    payload = {
-        "input": {
-            "prompt": prompt,
-            "prompt_optimizer": True
-        }
-    }
+    create_url = (
+        f"{base_url}/models/"
+        "minimax/video-01/predictions"
+    )
 
     response = requests.post(
-        MODEL_URL,
+        create_url,
         headers={
-            **replicate_headers(),
+            **headers,
             "Prefer": "wait=60"
         },
-        json=payload,
-        timeout=90
+        json={
+            "input": {
+                "prompt": prompt,
+                "prompt_optimizer": True
+            }
+        },
+        timeout=REQUEST_TIMEOUT
     )
 
     if not response.ok:
-        raise RuntimeError(
-            f"Replicate error {response.status_code}: "
-            f"{response.text[:2000]}"
-        )
+        classify_http_error(provider, response)
 
-    data = response.json()
+    prediction = response.json()
 
-    prediction_id = data.get("id")
+    prediction_id = prediction.get("id")
 
     if not prediction_id:
-        raise RuntimeError(
-            f"Prediction ID missing: {data}"
+        raise ProviderError(
+            provider,
+            f"Prediction ID missing: {prediction}",
+            True
         )
-
-    print("Prediction created:", prediction_id)
-
-    return data
-
-
-# =====================================
-# Wait for Video
-# =====================================
-
-def wait_for_video(prediction):
-
-    prediction_id = prediction["id"]
 
     get_url = (
         prediction.get("urls", {}).get("get")
-        or f"{API_BASE}/predictions/{prediction_id}"
+        or f"{base_url}/predictions/{prediction_id}"
     )
 
-    for attempt in range(90):
+    for attempt in range(MAX_POLLS):
 
         status = prediction.get("status")
 
         print(
-            f"Video status: {status} "
-            f"({attempt + 1}/90)"
+            f"MiniMax status: {status} "
+            f"({attempt + 1}/{MAX_POLLS})"
         )
 
         if status == "succeeded":
@@ -155,156 +314,493 @@ def wait_for_video(prediction):
             if isinstance(output, list) and output:
                 return output[0]
 
-            raise RuntimeError(
-                f"Video output missing: {output}"
+            raise ProviderError(
+                provider,
+                f"Video output missing: {output}",
+                True
             )
 
         if status in ("failed", "canceled"):
 
-            raise RuntimeError(
-                "Video generation failed: "
-                + str(prediction.get("error"))
-                + "\n"
-                + str(prediction.get("logs", ""))[-2000:]
+            error = str(prediction.get("error", ""))
+
+            retry_words = (
+                "credit",
+                "billing",
+                "quota",
+                "rate limit",
+                "overload",
+                "unavailable",
+                "timeout",
+                "capacity"
             )
 
-        time.sleep(10)
+            retryable = any(
+                word in error.lower()
+                for word in retry_words
+            )
+
+            raise ProviderError(
+                provider,
+                f"Generation failed: {error}",
+                retryable
+            )
+
+        time.sleep(POLL_INTERVAL)
 
         response = requests.get(
             get_url,
-            headers=replicate_headers(),
-            timeout=60
+            headers=headers,
+            timeout=REQUEST_TIMEOUT
         )
 
         if not response.ok:
-            raise RuntimeError(
-                f"Replicate status error "
-                f"{response.status_code}: {response.text[:1500]}"
-            )
+            classify_http_error(provider, response)
 
         prediction = response.json()
 
-    raise TimeoutError(
-        "Video generation timed out."
+    raise ProviderError(
+        provider,
+        "MiniMax generation timed out.",
+        True
     )
 
 
-# =====================================
-# Download Video
-# =====================================
+# =========================================
+# PROVIDER 2: KLING AI
+# =========================================
 
-def download_video(video_url):
+def generate_with_kling(prompt):
 
-    print("Downloading video...")
+    provider = "Kling AI"
 
-    response = requests.get(
-        video_url,
-        stream=True,
-        timeout=180
+    if not KLING_KEY:
+        raise ProviderError(
+            provider,
+            "API key not configured.",
+            True
+        )
+
+    print("Trying Kling AI...")
+
+    base_url = (
+        "https://api-singapore.klingai.com"
     )
 
-    response.raise_for_status()
+    headers = {
+        "Authorization": f"Bearer {KLING_KEY}",
+        "Content-Type": "application/json"
+    }
 
-    path = "daily_story.mp4"
+    response = requests.post(
+        f"{base_url}/text-to-video/kling-3.0",
+        headers=headers,
+        json={
+            "prompt": prompt,
+            "settings": {
+                "resolution": "720p",
+                "aspect_ratio": "16:9",
+                "duration": 5,
+                "audio": "off",
+                "multi_shot": False
+            },
+            "options": {
+                "watermark_info": {
+                    "enabled": False
+                }
+            }
+        },
+        timeout=REQUEST_TIMEOUT
+    )
 
-    with open(path, "wb") as file:
+    if not response.ok:
+        classify_http_error(provider, response)
 
-        for chunk in response.iter_content(
-            chunk_size=1024 * 1024
-        ):
+    result = response.json()
 
-            if chunk:
-                file.write(chunk)
+    if result.get("code") != 0:
+        message = str(result.get("message", result))
 
-    if os.path.getsize(path) == 0:
-        raise RuntimeError("Downloaded video is empty.")
+        retry_words = (
+            "quota",
+            "balance",
+            "credit",
+            "capacity",
+            "overload",
+            "busy",
+            "temporarily",
+            "rate"
+        )
 
-    print("Video downloaded successfully.")
+        retryable = any(
+            word in message.lower()
+            for word in retry_words
+        )
 
-    return path
+        raise ProviderError(
+            provider,
+            message,
+            retryable
+        )
+
+    task_id = (
+        result.get("data", {}).get("id")
+    )
+
+    if not task_id:
+        raise ProviderError(
+            provider,
+            f"Kling task ID missing: {result}",
+            True
+        )
+
+    for attempt in range(MAX_POLLS):
+
+        print(
+            f"Kling checking task "
+            f"({attempt + 1}/{MAX_POLLS})"
+        )
+
+        time.sleep(POLL_INTERVAL)
+
+        response = requests.get(
+            f"{base_url}/tasks",
+            headers=headers,
+            params={
+                "task_ids": task_id
+            },
+            timeout=REQUEST_TIMEOUT
+        )
+
+        if not response.ok:
+            classify_http_error(provider, response)
+
+        result = response.json()
+
+        tasks = result.get("data", [])
+
+        if not tasks:
+            continue
+
+        task = tasks[0]
+        status = task.get("status")
+
+        print("Kling status:", status)
+
+        if status == "succeeded":
+
+            outputs = task.get("outputs", [])
+
+            for item in outputs:
+
+                if (
+                    item.get("type") == "video"
+                    and item.get("url")
+                ):
+                    return item["url"]
+
+            raise ProviderError(
+                provider,
+                "Kling completed but video URL is missing.",
+                True
+            )
+
+        if status == "failed":
+
+            message = str(task.get("message", ""))
+
+            raise ProviderError(
+                provider,
+                f"Kling task failed: {message}",
+                False
+            )
+
+    raise ProviderError(
+        provider,
+        "Kling generation timed out.",
+        True
+    )
 
 
-# =====================================
-# Send Video to Telegram
-# =====================================
+# =========================================
+# PROVIDER 3: RUNWARE
+# =========================================
 
-def send_video(path, caption):
+def generate_with_runware(prompt):
 
-    print("Sending video to Telegram...")
+    provider = "Runware"
 
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
+    if not RUNWARE_KEY:
+        raise ProviderError(
+            provider,
+            "API key not configured.",
+            True
+        )
 
-    with open(path, "rb") as video_file:
+    print("Trying Runware...")
+
+    api_url = "https://api.runware.ai/v1"
+
+    headers = {
+        "Authorization": f"Bearer {RUNWARE_KEY}",
+        "Content-Type": "application/json"
+    }
+
+    task_id = str(uuid.uuid4())
+
+    payload = [
+        {
+            "taskType": "videoInference",
+            "taskUUID": task_id,
+            "model": "minimax:h3@max-turbo",
+            "positivePrompt": prompt,
+            "width": 1280,
+            "height": 720,
+            "duration": 5,
+            "deliveryMethod": "async"
+        }
+    ]
+
+    response = requests.post(
+        api_url,
+        headers=headers,
+        json=payload,
+        timeout=REQUEST_TIMEOUT
+    )
+
+    if not response.ok:
+        classify_http_error(provider, response)
+
+    result = response.json()
+
+    errors = result.get("errors", [])
+
+    if errors:
+
+        message = str(errors[0])
+
+        retry_words = (
+            "balance",
+            "credit",
+            "quota",
+            "rate",
+            "overload",
+            "timeout",
+            "unavailable",
+            "capacity"
+        )
+
+        retryable = any(
+            word in message.lower()
+            for word in retry_words
+        )
+
+        raise ProviderError(
+            provider,
+            message,
+            retryable
+        )
+
+    data = result.get("data", [])
+
+    video_url = None
+
+    for item in data:
+
+        if item.get("videoURL"):
+            video_url = item["videoURL"]
+            break
+
+    if video_url:
+        return video_url
+
+    for attempt in range(MAX_POLLS):
+
+        print(
+            f"Runware checking task "
+            f"({attempt + 1}/{MAX_POLLS})"
+        )
+
+        time.sleep(POLL_INTERVAL)
 
         response = requests.post(
-            url,
-            data={
-                "chat_id": CHAT_ID,
-                "caption": caption
-            },
-            files={
-                "video": (
-                    "daily_story.mp4",
-                    video_file,
-                    "video/mp4"
+            api_url,
+            headers=headers,
+            json=[
+                {
+                    "taskType": "getResponse",
+                    "taskUUID": task_id
+                }
+            ],
+            timeout=REQUEST_TIMEOUT
+        )
+
+        if not response.ok:
+            classify_http_error(provider, response)
+
+        result = response.json()
+
+        errors = result.get("errors", [])
+
+        if errors:
+
+            message = str(errors[0])
+
+            retry_words = (
+                "balance",
+                "credit",
+                "quota",
+                "rate",
+                "overload",
+                "timeout",
+                "unavailable",
+                "capacity"
+            )
+
+            retryable = any(
+                word in message.lower()
+                for word in retry_words
+            )
+
+            raise ProviderError(
+                provider,
+                message,
+                retryable
+            )
+
+        for item in result.get("data", []):
+
+            status = item.get("status")
+
+            print("Runware status:", status)
+
+            if item.get("videoURL"):
+                return item["videoURL"]
+
+            if status == "error":
+
+                raise ProviderError(
+                    provider,
+                    str(item),
+                    False
                 )
-            },
-            timeout=300
+
+    raise ProviderError(
+        provider,
+        "Runware generation timed out.",
+        True
+    )
+
+
+# =========================================
+# AUTOMATIC FALLBACK
+# =========================================
+
+def generate_video(prompt):
+
+    providers = [
+        (
+            "MiniMax",
+            generate_with_replicate
+        ),
+        (
+            "Kling",
+            generate_with_kling
+        ),
+        (
+            "Runware",
+            generate_with_runware
         )
+    ]
 
-    response.raise_for_status()
+    errors = []
 
-    data = response.json()
+    for name, function in providers:
 
-    if not data.get("ok"):
-        raise RuntimeError(
-            f"Telegram video error: {data}"
-        )
+        print("\n==============================")
+        print("Provider:", name)
+        print("==============================")
 
-    print("Video sent successfully.")
+        try:
+
+            video_url = function(prompt)
+
+            if video_url:
+                print(
+                    "Video generated by:",
+                    name
+                )
+                return video_url
+
+        except ProviderError as error:
+
+            print(
+                f"{error.provider} error: {error}"
+            )
+
+            errors.append(
+                f"{error.provider}: {error}"
+            )
+
+            if not error.retryable:
+
+                print(
+                    "This is not a retryable error. "
+                    "Stopping provider fallback."
+                )
+
+                break
+
+            print(
+                "Trying the next provider..."
+            )
+
+        except requests.RequestException as error:
+
+            print(
+                f"{name} network error: {error}"
+            )
+
+            errors.append(
+                f"{name}: {error}"
+            )
+
+            print(
+                "Trying the next provider..."
+            )
+
+    raise RuntimeError(
+        "All available video providers failed:\n"
+        + "\n".join(errors)
+    )
 
 
-# =====================================
-# Main
-# =====================================
+# =========================================
+# MAIN
+# =========================================
 
 def main():
+
+    check_configuration()
 
     print("Preparing Persian story...")
 
     story = make_persian_story()
 
+    prompt = make_video_prompt()
+
     send_message(
-        "🎬 داستان امروز شما در حال تولید ویدیو است..."
+        "🎬 داستان امروز در حال تولید ویدیو است...\n"
+        "لطفاً کمی منتظر بمانید."
     )
 
-    prompt = (
-        "Create a beautiful cinematic 3D animated cartoon "
-        "scene for a family-friendly animated movie. "
-        "A cute white pigeon named Barfi is flying over "
-        "a peaceful traditional Afghan village. "
-        "Colorful village houses, beautiful gardens, "
-        "warm golden sunlight, detailed feathers, "
-        "high quality 3D character animation, "
-        "smooth cinematic camera movement, "
-        "emotional and magical atmosphere. "
-        "Wide cinematic composition. "
-        "No text, no subtitles, no watermark."
-    )
+    print("Starting automatic video generation...")
 
-    print("Creating video with MiniMax...")
+    video_url = generate_video(prompt)
 
-    prediction = create_video(prompt)
-
-    print("Waiting for video generation...")
-
-    video_url = wait_for_video(prediction)
-
-    print("Video generated successfully.")
+    print("Video generation completed.")
 
     video_path = download_video(video_url)
-
-    print("Sending Persian story...")
 
     send_message(story)
 
@@ -315,10 +811,6 @@ def main():
 
     print("All tasks completed successfully.")
 
-
-# =====================================
-# Start
-# =====================================
 
 if __name__ == "__main__":
     main()
