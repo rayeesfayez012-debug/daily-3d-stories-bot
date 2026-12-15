@@ -1,4 +1,4 @@
-
+```yaml
 name: Daily Duha 3D Story Bot
 
 on:
@@ -29,7 +29,7 @@ jobs:
       - name: Install FFmpeg and Persian fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
 
       - name: Install Python dependencies
         run: |
@@ -41,8 +41,6 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          KLING_API_KEY: ${{ secrets.KLING_API_KEY }}
-
         run: |
           python app/main.py
 
@@ -58,3 +56,4 @@ jobs:
             output/story_subtitles.srt
           if-no-files-found: error
           retention-days: 7
+```
