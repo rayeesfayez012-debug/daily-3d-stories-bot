@@ -1,8 +1,8 @@
-\
+
 import os
 import sys
-import time
-import base64
+import json
+import math
 import asyncio
 import subprocess
 from pathlib import Path
@@ -26,27 +26,21 @@ from app.media import generate_media, get_duration
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-KLING_KEY = os.getenv("KLING_API_KEY")
+OPENAI_KEY = os.getenv("OPENAI_API_KEY")
 
 REFERENCE_IMAGE = ROOT_DIR / "assets" / "duha_reference.png"
 
 OUTPUT_DIR = ROOT_DIR / "output"
 VIDEO_FILE = ROOT_DIR / "daily_story.mp4"
 
-KLING_URL = "https://api-singapore.klingai.com"
-
-VIDEO_DURATION = 5
-POLL_INTERVAL = 5
-MAX_POLLS = 60
+VIDEO_WIDTH = 1280
+VIDEO_HEIGHT = 720
+FPS = 24
 
 
 # =========================================
-# ERRORS
+# CONFIGURATION CHECK
 # =========================================
-
-class ProviderError(Exception):
-    pass
-
 
 def check_configuration():
 
@@ -58,10 +52,7 @@ def check_configuration():
     if not CHAT_ID:
         missing.append("TELEGRAM_CHAT_ID")
 
-    if not KLING_KEY:
-        missing.append("KLING_API_KEY")
-
-    if not os.getenv("OPENAI_API_KEY"):
+    if not OPENAI_KEY:
         missing.append("OPENAI_API_KEY")
 
     if not REFERENCE_IMAGE.exists():
@@ -69,12 +60,19 @@ def check_configuration():
 
     if missing:
         raise RuntimeError(
-            "Missing configuration: "
-            + ", ".join(missing)
+            "Missing configuration: " + ", ".join(missing)
         )
 
-    if REFERENCE_IMAGE.stat().st_size > 50 * 1024 * 1024:
-        raise RuntimeError("Duha reference image exceeds 50 MB.")
+    for command in ("ffmpeg", "ffprobe"):
+        try:
+            subprocess.run(
+                [command, "-version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True
+            )
+        except Exception:
+            raise RuntimeError(f"{command} is not installed.")
 
 
 # =========================================
@@ -142,183 +140,37 @@ def send_video(path, caption):
 
 
 # =========================================
-# IMAGE REFERENCE
+# SAVE STORY
 # =========================================
 
-def image_to_base64():
+def save_story(story):
 
-    with open(REFERENCE_IMAGE, "rb") as image:
-        encoded = base64.b64encode(
-            image.read()
-        ).decode("utf-8")
-
-    return "data:image/png;base64," + encoded
-
-
-# =========================================
-# KLING IMAGE TO VIDEO
-# =========================================
-
-def generate_with_kling(prompt, image_data, scene_number):
-
-    print(
-        f"Generating Duha scene {scene_number} with Kling..."
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
     )
 
-    headers = {
-        "Authorization": f"Bearer {KLING_KEY}",
-        "Content-Type": "application/json"
-    }
+    story_path = OUTPUT_DIR / "story.json"
 
-    payload = {
-        "contents": [
-            {
-                "type": "prompt",
-                "text": prompt
-            },
-            {
-                "type": "first_frame",
-                "url": image_data
-            }
-        ],
-        "settings": {
-            "resolution": "720p",
-            "duration": VIDEO_DURATION,
-            "audio": "off",
-            "multi_shot": False
-        },
-        "options": {
-            "watermark_info": {
-                "enabled": False
-            }
-        }
-    }
-
-    response = requests.post(
-        f"{KLING_URL}/image-to-video/kling-3.0",
-        headers=headers,
-        json=payload,
-        timeout=120
+    story_path.write_text(
+        json.dumps(
+            story,
+            ensure_ascii=False,
+            indent=2
+        ),
+        encoding="utf-8"
     )
 
-    if not response.ok:
-        raise ProviderError(
-            f"Kling creation error: "
-            f"HTTP {response.status_code}: "
-            f"{response.text[:1000]}"
-        )
-
-    result = response.json()
-
-    if result.get("code") != 0:
-        raise ProviderError(
-            f"Kling error: {result}"
-        )
-
-    task_id = result.get(
-        "data", {}
-    ).get("id")
-
-    if not task_id:
-        raise ProviderError(
-            f"Kling task ID missing: {result}"
-        )
-
-    for attempt in range(MAX_POLLS):
-
-        print(
-            f"Scene {scene_number}: "
-            f"Kling check {attempt + 1}/{MAX_POLLS}"
-        )
-
-        time.sleep(POLL_INTERVAL)
-
-        response = requests.get(
-            f"{KLING_URL}/tasks",
-            headers=headers,
-            params={
-                "task_ids": task_id
-            },
-            timeout=90
-        )
-
-        response.raise_for_status()
-
-        result = response.json()
-
-        tasks = result.get("data", [])
-
-        if not tasks:
-            continue
-
-        task = tasks[0]
-        status = task.get("status")
-
-        print(
-            f"Scene {scene_number} status: {status}"
-        )
-
-        if status == "succeeded":
-
-            for item in task.get("outputs", []):
-
-                if (
-                    item.get("type") == "video"
-                    and item.get("url")
-                ):
-                    return item["url"]
-
-            raise ProviderError(
-                "Kling finished but video URL is missing."
-            )
-
-        if status == "failed":
-
-            raise ProviderError(
-                f"Kling scene {scene_number} failed: "
-                f"{task.get('message', '')}"
-            )
-
-    raise ProviderError(
-        f"Kling scene {scene_number} timed out."
-    )
+    print("Story saved:", story_path)
 
 
 # =========================================
-# DOWNLOAD VIDEO CLIP
-# =========================================
-
-def download_clip(url, destination):
-
-    response = requests.get(
-        url,
-        stream=True,
-        timeout=180
-    )
-
-    response.raise_for_status()
-
-    with open(destination, "wb") as file:
-
-        for chunk in response.iter_content(
-            chunk_size=1024 * 1024
-        ):
-
-            if chunk:
-                file.write(chunk)
-
-    if not destination.exists():
-        raise RuntimeError("Downloaded clip is missing.")
-
-    if destination.stat().st_size == 0:
-        raise RuntimeError("Downloaded clip is empty.")
-
-
-# =========================================
-# VIDEO PROCESSING
+# FFMPEG
 # =========================================
 
 def run_ffmpeg(command):
+
+    print("Running FFmpeg...")
 
     subprocess.run(
         command,
@@ -326,43 +178,81 @@ def run_ffmpeg(command):
     )
 
 
-def prepare_scene_video(
-    clip_path,
-    audio_path,
-    output_path
+# =========================================
+# CREATE CINEMATIC SCENE
+# =========================================
+
+def create_scene_video(
+    image_path,
+    duration,
+    output_path,
+    scene_number
 ):
 
-    duration = get_duration(audio_path)
+    duration = max(float(duration), 1.0)
+
+    total_frames = max(
+        1,
+        math.ceil(duration * FPS)
+    )
+
+    # Different camera framing for each scene.
+    camera_positions = [
+        ("0.50", "0.50"),
+        ("0.25", "0.50"),
+        ("0.75", "0.50"),
+        ("0.50", "0.25"),
+        ("0.50", "0.75"),
+        ("0.35", "0.40")
+    ]
+
+    x_position, y_position = camera_positions[
+        (scene_number - 1) % len(camera_positions)
+    ]
+
+    zoom_filter = (
+        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:"
+        "force_original_aspect_ratio=increase,"
+        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
+        "zoompan="
+        f"z='min(1.0+on/{total_frames}*0.10,1.10)':"
+        f"x='(iw-iw/zoom)*{x_position}':"
+        f"y='(ih-ih/zoom)*{y_position}':"
+        f"d=1:"
+        f"s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:"
+        f"fps={FPS},"
+        "setsar=1,"
+        "format=yuv420p"
+    )
 
     print(
-        f"Preparing scene video: {duration:.2f} seconds"
+        f"Creating cinematic scene "
+        f"{scene_number}: {duration:.2f} seconds"
     )
 
     run_ffmpeg([
         "ffmpeg",
         "-y",
-        "-stream_loop", "-1",
-        "-i", str(clip_path),
+        "-loop", "1",
+        "-i", str(image_path),
         "-t", str(duration),
+        "-vf", zoom_filter,
         "-an",
-        "-vf",
-        (
-            "scale=1280:720:"
-            "force_original_aspect_ratio=decrease,"
-            "pad=1280:720:(ow-iw)/2:(oh-ih)/2,"
-            "setsar=1,fps=24,format=yuv420p"
-        ),
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "27",
+        "-pix_fmt", "yuv420p",
+        "-r", str(FPS),
         "-movflags", "+faststart",
         str(output_path)
     ])
 
 
-def combine_final_video(scene_count):
+# =========================================
+# COMBINE SCENES
+# =========================================
 
-    print("Combining all scenes...")
+def combine_scenes(scene_count):
 
     list_file = OUTPUT_DIR / "video_list.txt"
 
@@ -373,10 +263,12 @@ def combine_final_video(scene_count):
 
         for index in range(1, scene_count + 1):
 
-            segment = (
-                OUTPUT_DIR /
-                f"segment_{index}.mp4"
-            )
+            segment = OUTPUT_DIR / f"segment_{index}.mp4"
+
+            if not segment.exists():
+                raise RuntimeError(
+                    f"Missing video segment: {segment}"
+                )
 
             file.write(
                 f"file '{segment.resolve()}'\n"
@@ -391,13 +283,31 @@ def combine_final_video(scene_count):
         "-safe", "0",
         "-i", str(list_file),
         "-c", "copy",
+        "-movflags", "+faststart",
         str(combined_video)
     ])
 
-    print("Adding Persian voice and subtitles...")
+    return combined_video
+
+
+# =========================================
+# ADD VOICE AND PERSIAN SUBTITLES
+# =========================================
+
+def create_final_video(combined_video):
 
     audio_file = OUTPUT_DIR / "story_audio.mp3"
     subtitle_file = OUTPUT_DIR / "story_subtitles.srt"
+
+    if not audio_file.exists():
+        raise RuntimeError("Persian audio file is missing.")
+
+    if not subtitle_file.exists():
+        raise RuntimeError("Persian subtitle file is missing.")
+
+    subtitle_path = str(
+        subtitle_file.resolve()
+    ).replace("\\", "/").replace(":", "\\:")
 
     subtitle_style = (
         "FontName=Noto Naskh Arabic,"
@@ -412,12 +322,11 @@ def combine_final_video(scene_count):
     )
 
     subtitle_filter = (
-        "subtitles="
-        + str(subtitle_file.resolve())
-        + ":force_style='"
-        + subtitle_style
-        + "'"
+        f"subtitles='{subtitle_path}':"
+        f"force_style='{subtitle_style}'"
     )
+
+    print("Adding Persian voice and subtitles...")
 
     run_ffmpeg([
         "ffmpeg",
@@ -429,9 +338,9 @@ def combine_final_video(scene_count):
         "-map", "1:a:0",
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "27",
         "-c:a", "aac",
-        "-b:a", "160k",
+        "-b:a", "128k",
         "-pix_fmt", "yuv420p",
         "-shortest",
         "-movflags", "+faststart",
@@ -444,7 +353,13 @@ def combine_final_video(scene_count):
     if VIDEO_FILE.stat().st_size == 0:
         raise RuntimeError("Final video is empty.")
 
-    print("Final video ready:", VIDEO_FILE)
+    print(
+        "Final video ready:",
+        VIDEO_FILE,
+        "Size:",
+        round(VIDEO_FILE.stat().st_size / 1024 / 1024, 2),
+        "MB"
+    )
 
 
 # =========================================
@@ -460,7 +375,7 @@ def main():
         exist_ok=True
     )
 
-    print("Generating a new Duha story...")
+    print("\nGenerating a new Duha story...")
 
     story = generate_story()
 
@@ -471,15 +386,17 @@ def main():
             "The story must contain exactly 6 scenes."
         )
 
+    save_story(story)
+
     print("Story generated:", story["title"])
 
     send_message(
-        "✨ داستان جدید ضحی آماده شده است.\n"
-        "اکنون شش صحنهٔ سه‌بعدی در حال ساخت است.\n"
-        "پس از ترکیب صدا و زیرنویس، ویدیوی کامل ارسال می‌شود."
+        "✨ داستان تازهٔ ضحی آماده شد!\n"
+        "اکنون در حال ساخت ویدیوی سه‌بعدی هستیم.\n"
+        "پس از تکمیل، ویدیوی کامل ارسال خواهد شد."
     )
 
-    print("Generating Persian voice and subtitles...")
+    print("\nGenerating Persian voice and subtitles...")
 
     audio_path, subtitle_path = asyncio.run(
         generate_media(story)
@@ -487,74 +404,64 @@ def main():
 
     print("Audio and subtitles completed.")
 
-    image_data = image_to_base64()
+    audio_duration = get_duration(audio_path)
 
+    print(
+        "Complete story audio duration:",
+        round(audio_duration, 2),
+        "seconds"
+    )
+
+    # Create six cinematic video scenes.
     for index, scene in enumerate(scenes, 1):
-
-        prompt = scene["visual_prompt"]
-
-        prompt += (
-            "\nAnimate the exact girl from the reference image. "
-            "Preserve her face, golden braided hair, "
-            "large brown eyes, slightly chubby body, "
-            "blue dress and pink decorations. "
-            "Do not change her identity or clothing. "
-            "Cinematic 3D cartoon animation. "
-            "No text, no subtitles, no watermark."
-        )
 
         print(
             f"\n========== SCENE {index}/6 =========="
         )
 
-        video_url = generate_with_kling(
-            prompt,
-            image_data,
-            index
-        )
-
-        clip_path = (
-            OUTPUT_DIR /
-            f"scene_{index}_video.mp4"
-        )
-
-        download_clip(
-            video_url,
-            clip_path
-        )
-
-        scene_audio = (
-            OUTPUT_DIR /
-            f"scene_{index}.mp3"
-        )
+        scene_audio = OUTPUT_DIR / f"scene_{index}.mp3"
 
         if not scene_audio.exists():
             raise RuntimeError(
                 f"Audio for scene {index} is missing."
             )
 
+        scene_duration = get_duration(scene_audio)
+
         segment_path = (
-            OUTPUT_DIR /
-            f"segment_{index}.mp4"
+            OUTPUT_DIR / f"segment_{index}.mp4"
         )
 
-        prepare_scene_video(
-            clip_path,
-            scene_audio,
-            segment_path
+        create_scene_video(
+            REFERENCE_IMAGE,
+            scene_duration,
+            segment_path,
+            index
         )
 
-    combine_final_video(len(scenes))
-
-    send_message(
-        "🎬 ساخت ویدیوی کامل ضحی به پایان رسید!\n\n"
-        f"📖 {story['title']}\n"
-        f"❤️ پیام داستان: {story['moral']}"
+    # Combine all six scenes.
+    combined_video = combine_scenes(
+        len(scenes)
     )
 
+    # Add Persian narration and subtitles.
+    create_final_video(combined_video)
+
+    # Send completed story information.
+    send_message(
+        "🎬 ویدیوی داستان ضحی آماده شد!\n\n"
+        f"📖 {story['title']}\n"
+        f"❤️ پیام داستان: {story['moral']}\n"
+        f"⏱ مدت: {round(audio_duration, 1)} ثانیه"
+    )
+
+    # Send final video.
     send_video(
         VIDEO_FILE,
-        "✨ داستان سه‌بعدی ضحی | همراه با صدای فارسی و زیرنویس"
+        "🌸 داستان سه‌بعدی ضحی\n"
+        "🎙 صدای فارسی\n"
+        "💬 زیرنویس فارسی\n"
+        "✨ همراه با حرکت سینمایی تصاویر"
     )
 
     print("\nALL TASKS COMPLETED SUCCESSFULLY.")
